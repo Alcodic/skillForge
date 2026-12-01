@@ -8,35 +8,116 @@ import {
 
 const queryVector = [0.1, 0.2, 0.3];
 
+const userId = "user-123";
+const materialId = "material-456";
+
 const createQdrantServiceMock = (queryChunks = async () => []) => ({
   queryChunks,
 });
 
-const createCandidate = (id, score) => ({
+const createCandidate = (id, score, chunkId = `chunk-${id}`) => ({
   id,
   score,
   payload: {
-    chunkId: `chunk-${id}`,
-    userId: "user-123",
-    materialId: "material-456",
+    chunkId,
+    userId,
+    materialId,
   },
 });
 
+const createDocument = ({
+  chunkId,
+  qdrantPointId,
+  text = `Trusted text for ${chunkId}`,
+  sequence = 0,
+  startOffset = 0,
+  endOffset = 100,
+  source,
+} = {}) => ({
+  chunkId,
+  qdrantPointId,
+  text,
+  sequence,
+  startOffset,
+  endOffset,
+  ...(source !== undefined && { source }),
+});
+
+const createDocumentChunkMock = (documents = []) => {
+  let receivedQuery;
+  let receivedProjection;
+
+  const DocumentChunk = {
+    find(query) {
+      receivedQuery = query;
+
+      return {
+        select(projection) {
+          receivedProjection = projection;
+
+          return {
+            lean: async () => documents,
+          };
+        },
+      };
+    },
+  };
+
+  return {
+    DocumentChunk,
+    getReceivedQuery: () => receivedQuery,
+    getReceivedProjection: () => receivedProjection,
+  };
+};
+
+const createRetrieveChunks = ({
+  candidates = [],
+  documents = [],
+  queryChunks,
+} = {}) => {
+  const qdrantService = createQdrantServiceMock(
+    queryChunks ?? (async () => candidates),
+  );
+
+  const documentChunkMock = createDocumentChunkMock(documents);
+
+  const retrieveChunks = createRetrievalService({
+    qdrantService,
+    DocumentChunk: documentChunkMock.DocumentChunk,
+    vectorSize: 3,
+  });
+
+  return {
+    retrieveChunks,
+    qdrantService,
+    ...documentChunkMock,
+  };
+};
+
+const createMatchingDocuments = (candidates) =>
+  candidates.map((candidate, index) =>
+    createDocument({
+      chunkId: candidate.payload.chunkId,
+      qdrantPointId: String(candidate.id),
+      sequence: index,
+    }),
+  );
+
 test("createMaterialFilter applies both ownership constraints", () => {
   const filter = createMaterialFilter({
-    userId: "user-123",
-    materialId: "material-456",
+    userId,
+    materialId,
   });
 
   assert.deepEqual(filter, {
     must: [
       {
         key: "userId",
-        match: { value: "user-123" },
+        match: { value: userId },
       },
       {
         key: "materialId",
-        match: { value: "material-456" },
+        match: { value: materialId },
       },
     ],
   });
@@ -45,22 +126,21 @@ test("createMaterialFilter applies both ownership constraints", () => {
 test("retrieval forwards vector, ownership filter and candidate limit", async () => {
   let receivedArguments;
 
-  const expectedPoints = [createCandidate("point-1", 0.95)];
+  const candidates = [createCandidate("point-1", 0.95)];
 
-  const qdrantService = createQdrantServiceMock(async (args) => {
-    receivedArguments = args;
-    return expectedPoints;
-  });
-
-  const retrieveChunks = createRetrievalService({
-    qdrantService,
-    vectorSize: 3,
+  const { retrieveChunks } = createRetrieveChunks({
+    candidates,
+    documents: createMatchingDocuments(candidates),
+    queryChunks: async (args) => {
+      receivedArguments = args;
+      return candidates;
+    },
   });
 
   const result = await retrieveChunks({
     queryVector,
-    userId: "user-123",
-    materialId: "material-456",
+    userId,
+    materialId,
     limit: 8,
   });
 
@@ -70,18 +150,46 @@ test("retrieval forwards vector, ownership filter and candidate limit", async ()
       must: [
         {
           key: "userId",
-          match: { value: "user-123" },
+          match: { value: userId },
         },
         {
           key: "materialId",
-          match: { value: "material-456" },
+          match: { value: materialId },
         },
       ],
     },
     limit: 10,
   });
 
-  assert.deepEqual(result, expectedPoints);
+  assert.equal(result.length, 1);
+  assert.equal(result[0].chunkId, "chunk-point-1");
+  assert.equal(result[0].text, "Trusted text for chunk-point-1");
+});
+
+test("retrieval queries MongoDB using chunk IDs and both ownership constraints", async () => {
+  const candidates = [
+    createCandidate("point-1", 0.95),
+    createCandidate("point-2", 0.85),
+  ];
+
+  const { retrieveChunks, getReceivedQuery } = createRetrieveChunks({
+    candidates,
+    documents: createMatchingDocuments(candidates),
+  });
+
+  await retrieveChunks({
+    queryVector,
+    userId,
+    materialId,
+  });
+
+  assert.deepEqual(getReceivedQuery(), {
+    chunkId: {
+      $in: ["chunk-point-1", "chunk-point-2"],
+    },
+    userId,
+    materialId,
+  });
 });
 
 test("retrieval selects the top five candidates by descending score", async () => {
@@ -98,19 +206,19 @@ test("retrieval selects the top five candidates by descending score", async () =
     createCandidate("point-10", 0.85),
   ];
 
-  const retrieveChunks = createRetrievalService({
-    qdrantService: createQdrantServiceMock(async () => candidates),
-    vectorSize: 3,
+  const { retrieveChunks } = createRetrieveChunks({
+    candidates,
+    documents: createMatchingDocuments(candidates),
   });
 
   const result = await retrieveChunks({
     queryVector,
-    userId: "user-123",
-    materialId: "material-456",
+    userId,
+    materialId,
   });
 
   assert.deepEqual(
-    result.map((candidate) => candidate.score),
+    result.map((chunk) => chunk.score),
     [0.99, 0.94, 0.91, 0.88, 0.85],
   );
 
@@ -124,21 +232,135 @@ test("retrieval preserves original order when candidate scores are equal", async
     createCandidate("point-3", 0.9),
   ];
 
-  const retrieveChunks = createRetrievalService({
-    qdrantService: createQdrantServiceMock(async () => candidates),
-    vectorSize: 3,
+  const { retrieveChunks } = createRetrieveChunks({
+    candidates,
+    documents: createMatchingDocuments(candidates),
   });
 
   const result = await retrieveChunks({
     queryVector,
-    userId: "user-123",
-    materialId: "material-456",
+    userId,
+    materialId,
   });
 
   assert.deepEqual(
-    result.map((candidate) => candidate.id),
+    result.map((chunk) => chunk.pointId),
     ["point-1", "point-2", "point-3"],
   );
+});
+
+test("retrieval preserves Qdrant ranking when MongoDB returns documents in a different order", async () => {
+  const candidates = [
+    createCandidate("point-1", 0.7),
+    createCandidate("point-2", 0.95),
+    createCandidate("point-3", 0.85),
+  ];
+
+  const documents = [
+    createDocument({
+      chunkId: "chunk-point-1",
+      qdrantPointId: "point-1",
+      sequence: 0,
+    }),
+    createDocument({
+      chunkId: "chunk-point-2",
+      qdrantPointId: "point-2",
+      sequence: 1,
+    }),
+    createDocument({
+      chunkId: "chunk-point-3",
+      qdrantPointId: "point-3",
+      sequence: 2,
+    }),
+  ].reverse();
+
+  const { retrieveChunks } = createRetrieveChunks({
+    candidates,
+    documents,
+  });
+
+  const result = await retrieveChunks({
+    queryVector,
+    userId,
+    materialId,
+  });
+
+  assert.deepEqual(
+    result.map((chunk) => chunk.pointId),
+    ["point-2", "point-3", "point-1"],
+  );
+});
+
+test("retrieval returns trusted MongoDB chunk content and metadata", async () => {
+  const candidate = {
+    ...createCandidate("point-1", 0.95),
+    payload: {
+      ...createCandidate("point-1", 0.95).payload,
+      text: "Untrusted Qdrant text",
+      source: { pageStart: 999 },
+    },
+  };
+
+  const source = {
+    pageStart: 2,
+    pageEnd: 3,
+  };
+
+  const { retrieveChunks } = createRetrieveChunks({
+    candidates: [candidate],
+    documents: [
+      createDocument({
+        chunkId: "chunk-point-1",
+        qdrantPointId: "point-1",
+        text: "Authoritative MongoDB text",
+        sequence: 4,
+        startOffset: 100,
+        endOffset: 250,
+        source,
+      }),
+    ],
+  });
+
+  const result = await retrieveChunks({
+    queryVector,
+    userId,
+    materialId,
+  });
+
+  assert.deepEqual(result, [
+    {
+      chunkId: "chunk-point-1",
+      pointId: "point-1",
+      score: 0.95,
+      text: "Authoritative MongoDB text",
+      sequence: 4,
+      startOffset: 100,
+      endOffset: 250,
+      source,
+    },
+  ]);
+});
+
+test("retrieval omits source when MongoDB metadata has no source", async () => {
+  const candidate = createCandidate("point-1", 0.95);
+
+  const { retrieveChunks } = createRetrieveChunks({
+    candidates: [candidate],
+    documents: [
+      createDocument({
+        chunkId: "chunk-point-1",
+        qdrantPointId: "point-1",
+      }),
+    ],
+  });
+
+  const result = await retrieveChunks({
+    queryVector,
+    userId,
+    materialId,
+  });
+
+  assert.equal(Object.hasOwn(result[0], "source"), false);
 });
 
 test("retrieval returns fewer than five candidates when fewer are available", async () => {
@@ -147,128 +369,213 @@ test("retrieval returns fewer than five candidates when fewer are available", as
     createCandidate("point-2", 0.85),
   ];
 
-  const retrieveChunks = createRetrievalService({
-    qdrantService: createQdrantServiceMock(async () => candidates),
-    vectorSize: 3,
+  const { retrieveChunks } = createRetrieveChunks({
+    candidates,
+    documents: createMatchingDocuments(candidates),
   });
 
   const result = await retrieveChunks({
     queryVector,
-    userId: "user-123",
-    materialId: "material-456",
+    userId,
+    materialId,
   });
 
   assert.equal(result.length, 2);
-  assert.deepEqual(result, candidates);
+  assert.deepEqual(
+    result.map((chunk) => chunk.chunkId),
+    ["chunk-point-1", "chunk-point-2"],
+  );
 });
 
-test("retrieval returns an empty result when no points match", async () => {
-  const retrieveChunks = createRetrievalService({
-    qdrantService: createQdrantServiceMock(),
-    vectorSize: 3,
-  });
+test("retrieval returns an empty result without querying MongoDB when no points match", async () => {
+  const { retrieveChunks, getReceivedQuery } = createRetrieveChunks();
 
   const result = await retrieveChunks({
     queryVector,
-    userId: "user-123",
-    materialId: "material-456",
+    userId,
+    materialId,
   });
 
   assert.deepEqual(result, []);
+  assert.equal(getReceivedQuery(), undefined);
 });
 
 test("retrieval rejects a non-array Qdrant response", async () => {
-  const retrieveChunks = createRetrievalService({
-    qdrantService: createQdrantServiceMock(async () => null),
-    vectorSize: 3,
+  const { retrieveChunks } = createRetrieveChunks({
+    queryChunks: async () => null,
   });
 
   await assert.rejects(
     retrieveChunks({
       queryVector,
-      userId: "user-123",
-      materialId: "material-456",
+      userId,
+      materialId,
     }),
     /Qdrant retrieval results must be an array/,
   );
 });
 
 test("retrieval rejects candidates with invalid IDs", async () => {
-  const retrieveChunks = createRetrievalService({
-    qdrantService: createQdrantServiceMock(async () => [
+  const { retrieveChunks } = createRetrieveChunks({
+    candidates: [
       {
         score: 0.95,
         payload: {},
       },
-    ]),
-    vectorSize: 3,
+    ],
   });
 
   await assert.rejects(
     retrieveChunks({
       queryVector,
-      userId: "user-123",
-      materialId: "material-456",
+      userId,
+      materialId,
     }),
     /must have a valid point ID/,
   );
 });
 
 test("retrieval rejects candidates with invalid scores", async () => {
-  const retrieveChunks = createRetrievalService({
-    qdrantService: createQdrantServiceMock(async () => [
+  const { retrieveChunks } = createRetrieveChunks({
+    candidates: [
       {
         id: "point-1",
         score: NaN,
         payload: {},
       },
-    ]),
-    vectorSize: 3,
+    ],
   });
 
   await assert.rejects(
     retrieveChunks({
       queryVector,
-      userId: "user-123",
-      materialId: "material-456",
+      userId,
+      materialId,
     }),
     /must have a finite score/,
   );
 });
 
 test("retrieval rejects candidates with invalid payloads", async () => {
-  const retrieveChunks = createRetrievalService({
-    qdrantService: createQdrantServiceMock(async () => [
+  const { retrieveChunks } = createRetrieveChunks({
+    candidates: [
       {
         id: "point-1",
         score: 0.95,
         payload: null,
       },
+    ],
+  });
+
+  await assert.rejects(
+    retrieveChunks({
+      queryVector,
+      userId,
+      materialId,
+    }),
+    /must have a valid payload/,
+  );
+});
+
+test("retrieval rejects candidates with missing chunk IDs", async () => {
+  const { retrieveChunks } = createRetrieveChunks({
+    candidates: [
+      {
+        id: "point-1",
+        score: 0.95,
+        payload: {},
+      },
+    ],
+  });
+
+  await assert.rejects(
+    retrieveChunks({
+      queryVector,
+      userId,
+      materialId,
+    }),
+    /must have a valid chunkId/,
+  );
+});
+
+test("retrieval rejects when MongoDB metadata is missing for a Qdrant result", async () => {
+  const { retrieveChunks } = createRetrieveChunks({
+    candidates: [createCandidate("point-1", 0.95)],
+    documents: [],
+  });
+
+  await assert.rejects(
+    retrieveChunks({
+      queryVector,
+      userId,
+      materialId,
+    }),
+    (error) =>
+      error.name === "RetrievalMetadataError" &&
+      error.code === "RETRIEVAL_METADATA_MISMATCH",
+  );
+});
+
+test("retrieval rejects when MongoDB Qdrant point reference does not match", async () => {
+  const { retrieveChunks } = createRetrieveChunks({
+    candidates: [createCandidate("point-1", 0.95)],
+    documents: [
+      createDocument({
+        chunkId: "chunk-point-1",
+        qdrantPointId: "different-point",
+      }),
+    ],
+  });
+
+  await assert.rejects(
+    retrieveChunks({
+      queryVector,
+      userId,
+      materialId,
+    }),
+    (error) =>
+      error.name === "RetrievalMetadataError" &&
+      error.code === "RETRIEVAL_METADATA_MISMATCH",
+  );
+});
+
+test("retrieval rejects an invalid MongoDB lookup result", async () => {
+  const DocumentChunk = {
+    find: () => ({
+      select: () => ({
+        lean: async () => null,
+      }),
+    }),
+  };
+
+  const retrieveChunks = createRetrievalService({
+    qdrantService: createQdrantServiceMock(async () => [
+      createCandidate("point-1", 0.95),
     ]),
+    DocumentChunk,
     vectorSize: 3,
   });
 
   await assert.rejects(
     retrieveChunks({
       queryVector,
-      userId: "user-123",
-      materialId: "material-456",
+      userId,
+      materialId,
     }),
-    /must have a valid payload/,
+    (error) =>
+      error.name === "RetrievalMetadataError" &&
+      error.code === "RETRIEVAL_METADATA_MISMATCH",
   );
 });
 
 test("retrieval rejects an invalid query vector", async () => {
-  const retrieveChunks = createRetrievalService({
-    qdrantService: createQdrantServiceMock(),
-    vectorSize: 3,
-  });
+  const { retrieveChunks } = createRetrieveChunks();
 
   await assert.rejects(
     retrieveChunks({
       queryVector: [0.1, 0.2],
-      userId: "user-123",
-      materialId: "material-456",
+      userId,
+      materialId,
     }),
     /queryVector must contain exactly 3 finite numbers/,
   );
@@ -276,24 +583,21 @@ test("retrieval rejects an invalid query vector", async () => {
   await assert.rejects(
     retrieveChunks({
       queryVector: [0.1, NaN, 0.3],
-      userId: "user-123",
-      materialId: "material-456",
+      userId,
+      materialId,
     }),
     /queryVector must contain exactly 3 finite numbers/,
   );
 });
 
 test("retrieval rejects missing ownership identifiers", async () => {
-  const retrieveChunks = createRetrievalService({
-    qdrantService: createQdrantServiceMock(),
-    vectorSize: 3,
-  });
+  const { retrieveChunks } = createRetrieveChunks();
 
   await assert.rejects(
     retrieveChunks({
       queryVector,
       userId: "",
-      materialId: "material-456",
+      materialId,
     }),
     /userId must be a non-empty string/,
   );
@@ -301,7 +605,7 @@ test("retrieval rejects missing ownership identifiers", async () => {
   await assert.rejects(
     retrieveChunks({
       queryVector,
-      userId: "user-123",
+      userId,
       materialId: "",
     }),
     /materialId must be a non-empty string/,
@@ -309,16 +613,13 @@ test("retrieval rejects missing ownership identifiers", async () => {
 });
 
 test("retrieval rejects invalid limits", async () => {
-  const retrieveChunks = createRetrievalService({
-    qdrantService: createQdrantServiceMock(),
-    vectorSize: 3,
-  });
+  const { retrieveChunks } = createRetrieveChunks();
 
   await assert.rejects(
     retrieveChunks({
       queryVector,
-      userId: "user-123",
-      materialId: "material-456",
+      userId,
+      materialId,
       limit: 0,
     }),
     /limit must be a positive integer/,
@@ -326,16 +627,13 @@ test("retrieval rejects invalid limits", async () => {
 });
 
 test("retrieval rejects a candidate limit smaller than the selection limit", async () => {
-  const retrieveChunks = createRetrievalService({
-    qdrantService: createQdrantServiceMock(),
-    vectorSize: 3,
-  });
+  const { retrieveChunks } = createRetrieveChunks();
 
   await assert.rejects(
     retrieveChunks({
       queryVector,
-      userId: "user-123",
-      materialId: "material-456",
+      userId,
+      materialId,
       limit: 5,
       candidateLimit: 4,
     }),
@@ -352,18 +650,19 @@ test("retrieval supports explicitly supplied candidate and selection limits", as
     createCandidate("point-3", 0.8),
   ];
 
-  const retrieveChunks = createRetrievalService({
-    qdrantService: createQdrantServiceMock(async (args) => {
+  const { retrieveChunks } = createRetrieveChunks({
+    candidates,
+    documents: createMatchingDocuments(candidates),
+    queryChunks: async (args) => {
       receivedArguments = args;
       return candidates;
-    }),
-    vectorSize: 3,
+    },
   });
 
   const result = await retrieveChunks({
     queryVector,
-    userId: "user-123",
-    materialId: "material-456",
+    userId,
+    materialId,
     limit: 2,
     candidateLimit: 7,
   });
@@ -372,7 +671,7 @@ test("retrieval supports explicitly supplied candidate and selection limits", as
   assert.equal(result.length, 2);
 
   assert.deepEqual(
-    result.map((candidate) => candidate.score),
+    result.map((chunk) => chunk.score),
     [0.9, 0.8],
   );
 });
@@ -380,18 +679,17 @@ test("retrieval supports explicitly supplied candidate and selection limits", as
 test("retrieval propagates Qdrant failures unchanged", async () => {
   const qdrantError = new Error("Qdrant connection failed");
 
-  const retrieveChunks = createRetrievalService({
-    qdrantService: createQdrantServiceMock(async () => {
+  const { retrieveChunks } = createRetrieveChunks({
+    queryChunks: async () => {
       throw qdrantError;
-    }),
-    vectorSize: 3,
+    },
   });
 
   await assert.rejects(
     retrieveChunks({
       queryVector,
-      userId: "user-123",
-      materialId: "material-456",
+      userId,
+      materialId,
     }),
     (error) => error === qdrantError,
   );
@@ -401,5 +699,15 @@ test("retrieval requires a Qdrant query dependency", () => {
   assert.throws(
     () => createRetrievalService({}),
     /qdrantService.queryChunks must be a function/,
+  );
+});
+
+test("retrieval requires a DocumentChunk model dependency", () => {
+  assert.throws(
+    () =>
+      createRetrievalService({
+        qdrantService: createQdrantServiceMock(),
+      }),
+    /DocumentChunk.find must be a function/,
   );
 });

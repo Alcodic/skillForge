@@ -1,5 +1,12 @@
 const createValidationError = (message) => new TypeError(message);
 
+const createMetadataError = (message) => {
+  const error = new Error(message);
+  error.name = "RetrievalMetadataError";
+  error.code = "RETRIEVAL_METADATA_MISMATCH";
+  return error;
+};
+
 const validateIdentifier = (value, fieldName) => {
   if (typeof value !== "string" || !value.trim()) {
     throw createValidationError(`${fieldName} must be a non-empty string.`);
@@ -55,14 +62,94 @@ const validateCandidate = (candidate, index) => {
       `Retrieval candidate at index ${index} must have a valid payload.`,
     );
   }
+
+  if (
+    typeof candidate.payload.chunkId !== "string" ||
+    !candidate.payload.chunkId.trim()
+  ) {
+    throw createValidationError(
+      `Retrieval candidate at index ${index} must have a valid chunkId.`,
+    );
+  }
+};
+
+const mapRetrievedChunks = async ({
+  rankedCandidates,
+  DocumentChunk,
+  userId,
+  materialId,
+}) => {
+  if (rankedCandidates.length === 0) {
+    return [];
+  }
+
+  const chunkIds = rankedCandidates.map(
+    (candidate) => candidate.payload.chunkId,
+  );
+
+  const documents = await DocumentChunk.find({
+    chunkId: { $in: chunkIds },
+    userId,
+    materialId,
+  })
+    .select("chunkId text sequence startOffset endOffset source qdrantPointId")
+    .lean();
+
+  if (!Array.isArray(documents)) {
+    throw createMetadataError(
+      "MongoDB chunk lookup returned an invalid result.",
+    );
+  }
+
+  const documentsByChunkId = new Map(
+    documents.map((document) => [document.chunkId, document]),
+  );
+
+  return rankedCandidates.map((candidate) => {
+    const chunkId = candidate.payload.chunkId;
+    const document = documentsByChunkId.get(chunkId);
+
+    if (!document) {
+      throw createMetadataError(
+        `Trusted MongoDB metadata was not found for chunk ${chunkId}.`,
+      );
+    }
+
+    if (
+      typeof document.qdrantPointId !== "string" ||
+      document.qdrantPointId !== String(candidate.id)
+    ) {
+      throw createMetadataError(
+        `Qdrant point reference does not match MongoDB metadata for chunk ${chunkId}.`,
+      );
+    }
+
+    return {
+      chunkId: document.chunkId,
+      pointId: candidate.id,
+      score: candidate.score,
+      text: document.text,
+      sequence: document.sequence,
+      startOffset: document.startOffset,
+      endOffset: document.endOffset,
+      ...(document.source !== undefined && {
+        source: document.source,
+      }),
+    };
+  });
 };
 
 export const createRetrievalService = ({
   qdrantService,
+  DocumentChunk,
   vectorSize = 1024,
 } = {}) => {
   if (!qdrantService || typeof qdrantService.queryChunks !== "function") {
     throw new TypeError("qdrantService.queryChunks must be a function.");
+  }
+
+  if (!DocumentChunk || typeof DocumentChunk.find !== "function") {
+    throw new TypeError("DocumentChunk.find must be a function.");
   }
 
   if (!Number.isInteger(vectorSize) || vectorSize <= 0) {
@@ -128,11 +215,16 @@ export const createRetrievalService = ({
       .map((candidate, index) => ({ candidate, index }))
       .sort((a, b) => {
         const scoreDifference = b.candidate.score - a.candidate.score;
-
         return scoreDifference || a.index - b.index;
       })
-      .map(({ candidate }) => candidate);
+      .map(({ candidate }) => candidate)
+      .slice(0, limit);
 
-    return rankedCandidates.slice(0, limit);
+    return mapRetrievedChunks({
+      rankedCandidates,
+      DocumentChunk,
+      userId,
+      materialId,
+    });
   };
 };
