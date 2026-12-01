@@ -5,6 +5,7 @@ const validateDependencies = (dependencies = {}) => {
     retrievalService,
     promptContextBuilder,
     llmService,
+    groundedResponseValidator,
   } = dependencies ?? {};
 
   if (
@@ -30,6 +31,10 @@ const validateDependencies = (dependencies = {}) => {
 
   if (!llmService || typeof llmService.generate !== "function") {
     throw new TypeError("llmService.generate must be a function.");
+  }
+
+  if (typeof groundedResponseValidator !== "function") {
+    throw new TypeError("groundedResponseValidator must be a function.");
   }
 };
 
@@ -112,6 +117,7 @@ export const createAIOrchestrator = (dependencies) => {
     retrievalService,
     promptContextBuilder,
     llmService,
+    groundedResponseValidator,
   } = dependencies;
 
   const ask = async ({ userId, materialId, question } = {}) => {
@@ -164,10 +170,16 @@ export const createAIOrchestrator = (dependencies) => {
 
     validateLLMResult(llmResult);
 
-    // 6. Normalize the response into the SkillForge application contract.
-    return {
+    const validatedResponse = groundedResponseValidator({
       answer: llmResult.text,
       sources: promptContext.sources,
+    });
+
+    // 6. Normalize the response into the SkillForge application contract.
+    return {
+      answer: validatedResponse.answer,
+      sources: validatedResponse.sources,
+      grounded: validatedResponse.grounded,
       model: {
         provider: llmResult.model.provider,
         name: llmResult.model.name,

@@ -191,3 +191,13 @@ export const createPromptContextBuilder = ({
     };
   };
 };
+
+// CITATION REQUIREMENTS:
+// - Every material-based factual answer must include citations.
+// - Cite a retrieved chunk using exactly this format: [[chunk:CHUNK_ID]].
+// - CHUNK_ID must be copied exactly from the supplied reference context.
+// - Place citations next to the claims they support.
+// - Never invent, modify, or guess a chunk ID.
+// - Never generate page numbers, page ranges, offsets, or other source metadata.
+// - If the supplied reference context does not support an answer, clearly state that there is insufficient information in the provided material.
+// - Do not cite information that is not present in the supplied reference context.

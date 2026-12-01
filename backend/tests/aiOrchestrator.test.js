@@ -79,6 +79,12 @@ const createDependencies = (overrides = {}) => {
       },
     },
 
+    groundedResponseValidator: ({ answer, sources }) => ({
+      answer,
+      sources,
+      grounded: sources.length > 0,
+    }),
+
     ...overrides,
   };
 
@@ -170,6 +176,7 @@ test("ask executes the complete pipeline in the correct order", async () => {
       contextChunkCount: 1,
       contextCharacters: 62,
     },
+    grounded: true,
   });
 });
 
@@ -427,4 +434,105 @@ test("ask rejects malformed LLM responses", async () => {
     calls.map((call) => call.stage),
     ["authorization", "embedding", "retrieval", "context", "llm"],
   );
+});
+
+test("ask passes the LLM answer and trusted sources to the response validator", async () => {
+  const validationInputs = [];
+
+  const { dependencies } = createDependencies({
+    groundedResponseValidator: (input) => {
+      validationInputs.push(input);
+
+      return {
+        answer: input.answer,
+        sources: input.sources,
+        grounded: true,
+      };
+    },
+  });
+
+  const orchestrator = createAIOrchestrator(dependencies);
+  await orchestrator.ask({
+    userId: USER_ID,
+    materialId: MATERIAL_ID,
+    question: "Explain JavaScript promises.",
+  });
+
+  assert.equal(validationInputs.length, 1);
+  assert.equal(
+    validationInputs[0].answer,
+    "A promise represents the eventual result of an asynchronous operation.",
+  );
+  assert.deepEqual(validationInputs[0].sources, [
+    {
+      chunkId: "chunk-1",
+      sequence: 0,
+      startOffset: 0,
+      endOffset: 62,
+    },
+  ]);
+});
+
+test("ask propagates grounded response validation failures", async () => {
+  const validationError = new Error("Invalid citation.");
+
+  const { dependencies } = createDependencies({
+    groundedResponseValidator: () => {
+      throw validationError;
+    },
+  });
+
+  const orchestrator = createAIOrchestrator(dependencies);
+
+  await assert.rejects(
+    orchestrator.ask({
+      userId: USER_ID,
+      materialId: MATERIAL_ID,
+      question: "Explain JavaScript promises.",
+    }),
+    (error) => error === validationError,
+  );
+});
+
+test("ask returns validated sources instead of all prompt context sources", async () => {
+  const trustedSources = [
+    {
+      chunkId: "chunk-1",
+      sequence: 0,
+      startOffset: 0,
+      endOffset: 62,
+    },
+    {
+      chunkId: "chunk-2",
+      sequence: 1,
+      startOffset: 63,
+      endOffset: 120,
+    },
+  ];
+
+  const { dependencies } = createDependencies({
+    promptContextBuilder: () => ({
+      systemPrompt: "You are a learning tutor.",
+      userPrompt: "Explain JavaScript promises.",
+      sources: trustedSources,
+      contextCharacters: 119,
+    }),
+
+    groundedResponseValidator: ({ answer, sources }) => ({
+      answer,
+      sources: [sources[1]],
+      grounded: true,
+    }),
+  });
+
+  const orchestrator = createAIOrchestrator(dependencies);
+
+  const result = await orchestrator.ask({
+    userId: USER_ID,
+    materialId: MATERIAL_ID,
+    question: "Explain JavaScript promises.",
+  });
+
+  assert.deepEqual(result.sources, [trustedSources[1]]);
+  assert.equal(result.grounded, true);
 });
