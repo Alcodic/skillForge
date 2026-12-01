@@ -241,7 +241,24 @@ const createQdrantService = ({ client, config } = {}) => {
     };
   };
 
-  return { initializeCollection, persistChunks, deletePoints };
+  const queryChunks = async ({ queryVector, filter, limit }) => {
+    const response = await resolvedClient.query(resolvedConfig.collectionName, {
+      query: queryVector,
+      filter,
+      limit,
+      with_payload: true,
+      with_vector: false,
+    });
+
+    return response.points ?? [];
+  };
+
+  return {
+    initializeCollection,
+    persistChunks,
+    deletePoints,
+    queryChunks,
+  };
 };
 
 export { createQdrantService };
