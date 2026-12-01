@@ -1,5 +1,3 @@
-// import { getQdrantConfig } from "../config/qdrant.js";
-
 const createValidationError = (message) => new TypeError(message);
 
 const validateIdentifier = (value, fieldName) => {
@@ -26,9 +24,41 @@ export const createMaterialFilter = ({ userId, materialId }) => {
   };
 };
 
+const validateCandidate = (candidate, index) => {
+  if (!candidate || typeof candidate !== "object") {
+    throw createValidationError(
+      `Retrieval candidate at index ${index} must be an object.`,
+    );
+  }
+
+  if (typeof candidate.id !== "string" && !Number.isInteger(candidate.id)) {
+    throw createValidationError(
+      `Retrieval candidate at index ${index} must have a valid point ID.`,
+    );
+  }
+
+  if (
+    typeof candidate.score !== "number" ||
+    !Number.isFinite(candidate.score)
+  ) {
+    throw createValidationError(
+      `Retrieval candidate at index ${index} must have a finite score.`,
+    );
+  }
+
+  if (
+    !candidate.payload ||
+    typeof candidate.payload !== "object" ||
+    Array.isArray(candidate.payload)
+  ) {
+    throw createValidationError(
+      `Retrieval candidate at index ${index} must have a valid payload.`,
+    );
+  }
+};
+
 export const createRetrievalService = ({
   qdrantService,
-  //   vectorSize = getQdrantConfig().vectorSize,
   vectorSize = 1024,
 } = {}) => {
   if (!qdrantService || typeof qdrantService.queryChunks !== "function") {
@@ -39,7 +69,13 @@ export const createRetrievalService = ({
     throw new TypeError("vectorSize must be a positive integer.");
   }
 
-  return async ({ queryVector, userId, materialId, limit = 5 } = {}) => {
+  return async ({
+    queryVector,
+    userId,
+    materialId,
+    limit = 5,
+    candidateLimit,
+  } = {}) => {
     validateIdentifier(userId, "userId");
     validateIdentifier(materialId, "materialId");
 
@@ -59,14 +95,44 @@ export const createRetrievalService = ({
       throw createValidationError("limit must be a positive integer.");
     }
 
+    const resolvedCandidateLimit = candidateLimit ?? Math.max(10, limit);
+
+    if (
+      !Number.isInteger(resolvedCandidateLimit) ||
+      resolvedCandidateLimit <= 0
+    ) {
+      throw createValidationError("candidateLimit must be a positive integer.");
+    }
+
+    if (resolvedCandidateLimit < limit) {
+      throw createValidationError(
+        "candidateLimit cannot be smaller than limit.",
+      );
+    }
+
     const filter = createMaterialFilter({ userId, materialId });
 
-    return qdrantService.queryChunks({
+    const candidates = await qdrantService.queryChunks({
       queryVector,
       filter,
-      limit,
+      limit: resolvedCandidateLimit,
     });
+
+    if (!Array.isArray(candidates)) {
+      throw createValidationError("Qdrant retrieval results must be an array.");
+    }
+
+    candidates.forEach(validateCandidate);
+
+    const rankedCandidates = candidates
+      .map((candidate, index) => ({ candidate, index }))
+      .sort((a, b) => {
+        const scoreDifference = b.candidate.score - a.candidate.score;
+
+        return scoreDifference || a.index - b.index;
+      })
+      .map(({ candidate }) => candidate);
+
+    return rankedCandidates.slice(0, limit);
   };
 };
-
-// export default createRetrievalService();
