@@ -23,6 +23,7 @@
     "mongodb": "^7.6.0",
     "mongoose": "^9.9.5",
     "multer": "^2.4.0",
+    "openai": "^7.68.0",
     "pdf-parse": "^1.1.1"
   },
   "devDependencies": {

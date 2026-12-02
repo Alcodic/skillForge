@@ -127,6 +127,24 @@ const MessageSchema = new mongoose.Schema(
       enum: ["PENDING", "COMPLETED", "FAILED"],
       required: true,
     },
+
+    idempotencyKey: {
+      type: String,
+      trim: true,
+      maxlength: 128,
+    },
+
+    replyToMessageId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Message",
+    },
+
+    errorCode: {
+      type: String,
+      trim: true,
+      maxlength: 64,
+      match: /^[A-Z0-9_]+$/,
+    },
   },
   {
     timestamps: true,
@@ -145,6 +163,33 @@ MessageSchema.index({
   conversationId: 1,
   createdAt: 1,
 });
+
+MessageSchema.index(
+  {
+    userId: 1,
+    conversationId: 1,
+    idempotencyKey: 1,
+  },
+  {
+    unique: true,
+    partialFilterExpression: {
+      role: "user",
+      idempotencyKey: { $type: "string" },
+    },
+  },
+);
+
+MessageSchema.index(
+  {
+    replyToMessageId: 1,
+  },
+  {
+    unique: true,
+    partialFilterExpression: {
+      replyToMessageId: { $type: "objectId" },
+    },
+  },
+);
 
 const Message = mongoose.model("Message", MessageSchema);
 
