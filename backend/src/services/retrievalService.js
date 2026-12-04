@@ -1,3 +1,5 @@
+const DEFAULT_MINIMUM_SCORE = 0.37;
+
 const createValidationError = (message) => new TypeError(message);
 
 const createMetadataError = (message) => {
@@ -143,6 +145,7 @@ export const createRetrievalService = ({
   qdrantService,
   DocumentChunk,
   vectorSize = 1024,
+  minimumScore = DEFAULT_MINIMUM_SCORE,
 } = {}) => {
   if (!qdrantService || typeof qdrantService.queryChunks !== "function") {
     throw new TypeError("qdrantService.queryChunks must be a function.");
@@ -154,6 +157,10 @@ export const createRetrievalService = ({
 
   if (!Number.isInteger(vectorSize) || vectorSize <= 0) {
     throw new TypeError("vectorSize must be a positive integer.");
+  }
+
+  if (typeof minimumScore !== "number" || !Number.isFinite(minimumScore)) {
+    throw new TypeError("minimumScore must be a finite number.");
   }
 
   return async ({
@@ -212,6 +219,7 @@ export const createRetrievalService = ({
     candidates.forEach(validateCandidate);
 
     const rankedCandidates = candidates
+      .filter((candidate) => candidate.score >= minimumScore)
       .map((candidate, index) => ({ candidate, index }))
       .sort((a, b) => {
         const scoreDifference = b.candidate.score - a.candidate.score;

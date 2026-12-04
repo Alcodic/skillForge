@@ -12,6 +12,7 @@ const createHarness = () => {
 
   let nextMessageId = 1;
   let aiCallCount = 0;
+  const findOneAndUpdateCalls = [];
   let aiHandler = async () => ({
     answer: "A grounded answer. [[chunk:chunk-1]]",
     sources: [
@@ -146,6 +147,8 @@ const createHarness = () => {
     },
 
     async findOneAndUpdate(filter, update) {
+      findOneAndUpdateCalls.push(clone(filter));
+
       const document = [...messages.values()].find((message) =>
         matches(message, filter),
       );
@@ -218,6 +221,9 @@ const createHarness = () => {
 
   const getAIcallCount = () => aiCallCount;
 
+  const getFindOneAndUpdateCalls = () =>
+    findOneAndUpdateCalls.map((filter) => clone(filter));
+
   return {
     service,
     seedConversation,
@@ -225,6 +231,7 @@ const createHarness = () => {
     getMessages,
     getMessagesByRole,
     getAIcallCount,
+    getFindOneAndUpdateCalls,
     conversations,
 
     // Helpers used by recovery tests
@@ -377,6 +384,18 @@ test("retries a FAILED learner message using the same message and idempotency ke
   assert.equal(userMessages[0].idempotencyKey, validRequest.idempotencyKey);
   assert.equal(userMessages[0].status, "COMPLETED");
   assert.equal(userMessages[0].errorCode, undefined);
+
+  const updateCalls = harness.getFindOneAndUpdateCalls();
+
+  assert.equal(updateCalls.length, 1);
+
+  assert.deepEqual(updateCalls[0], {
+    _id: originalUserMessage._id,
+    userId: validRequest.userId,
+    conversationId: validRequest.conversationId,
+    role: "user",
+    status: "FAILED",
+  });
 
   assert.equal(result.replayed, false);
   assert.equal(harness.getAIcallCount(), 2);

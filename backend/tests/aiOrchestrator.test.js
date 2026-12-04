@@ -306,7 +306,7 @@ test("ask stops when retrieval fails", async () => {
   );
 });
 
-test("ask allows empty retrieval results and still calls the LLM", async () => {
+test("ask returns insufficient evidence without calling the LLM when retrieval is empty", async () => {
   const { dependencies, calls } = createDependencies();
 
   dependencies.retrievalService = async () => {
@@ -331,16 +331,24 @@ test("ask allows empty retrieval results and still calls the LLM", async () => {
 
   assert.deepEqual(
     calls.map((call) => call.stage),
-    ["authorization", "embedding", "retrieval", "context", "llm"],
+    ["authorization", "embedding", "retrieval", "context"],
+  );
+
+  assert.equal(
+    result.answer,
+    "I couldn't find enough supporting information in this learning material to answer that question reliably. Try asking a more specific question or referring to a relevant section.",
   );
 
   assert.deepEqual(result.sources, []);
+  assert.equal(result.grounded, false);
 
   assert.deepEqual(result.retrieval, {
     retrievedChunkCount: 0,
     contextChunkCount: 0,
     contextCharacters: 0,
   });
+
+  assert.equal("model" in result, false);
 });
 
 test("ask stops when prompt context construction fails", async () => {

@@ -1,4 +1,4 @@
-const INSUFFICIENT_EVIDENCE_MESSAGE =
+export const INSUFFICIENT_EVIDENCE_MESSAGE =
   "I couldn't find enough supporting information in this learning material to answer that question reliably. Try asking a more specific question or referring to a relevant section.";
 
 export class GroundedResponseValidationError extends Error {
@@ -55,6 +55,16 @@ const validateSource = (source) => {
   return source;
 };
 
+// Internal citation markers are used for validation and source mapping.
+// They must never appear in the learner-facing answer.
+const removeCitationMarkers = (answer) =>
+  answer
+    .replace(/\[\[chunk:[^\]\s]+\]\]/g, "")
+    .replace(/[ \t]+([,.;:!?])/g, "$1")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+\n/g, "\n")
+    .trim();
+
 export const createGroundedResponseValidator = () => {
   return ({ answer, sources } = {}) => {
     if (typeof answer !== "string" || !answer.trim()) {
@@ -71,8 +81,6 @@ export const createGroundedResponseValidator = () => {
       );
     }
 
-    // No retrieved evidence means the model's answer cannot be
-    // presented as a material-grounded answer.
     if (sources.length === 0) {
       return {
         answer: INSUFFICIENT_EVIDENCE_MESSAGE,
@@ -118,7 +126,6 @@ export const createGroundedResponseValidator = () => {
       }
     }
 
-    // Reject malformed or unsupported citation-like markers.
     if (answer.includes("[[chunk:")) {
       const validMarkersRemoved = answer.replace(citationPattern, "");
 
@@ -137,8 +144,19 @@ export const createGroundedResponseValidator = () => {
       );
     }
 
+    // Validate first, then remove internal citation syntax.
+    // Trusted source metadata remains available separately.
+    const cleanedAnswer = removeCitationMarkers(answer);
+
+    if (!cleanedAnswer) {
+      throw new GroundedResponseValidationError(
+        "Answer contains citations but no learner-facing text.",
+        "INVALID_ANSWER",
+      );
+    }
+
     return {
-      answer,
+      answer: cleanedAnswer,
       sources: citedChunkIds.map((chunkId) => sourceMap.get(chunkId)),
       grounded: true,
     };

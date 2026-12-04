@@ -38,6 +38,18 @@ const createMaterialRouter = ({
     tutorControllerInstance.askQuestion,
   );
 
+  router.get(
+    "/:id/tutor/conversations",
+    authMiddlewareInstance,
+    tutorControllerInstance.getConversations,
+  );
+
+  router.get(
+    "/:id/tutor/conversations/:conversationId/messages",
+    authMiddlewareInstance,
+    tutorControllerInstance.getConversationMessages,
+  );
+
   router.get("/:id", authMiddlewareInstance, getMaterialById);
 
   router.get("/:id/reader", authMiddlewareInstance, getReaderContent);

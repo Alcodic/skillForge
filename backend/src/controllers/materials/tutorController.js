@@ -4,6 +4,8 @@ import Conversation from "../../models/Conversation.js";
 import materialAccessService from "../../services/materialAccessService.js";
 import { getTutorRuntime } from "../../services/tutorRuntime.js";
 
+import Message from "../../models/Message.js";
+
 const ERROR_STATUS_MAP = {
   INVALID_TUTOR_REQUEST: 400,
   CONVERSATION_NOT_FOUND: 404,
@@ -15,6 +17,7 @@ const ERROR_STATUS_MAP = {
   INVALID_AI_RESULT: 502,
   AI_REQUEST_FAILED: 502,
   LLM_CONFIGURATION_ERROR: 503,
+  LLM_PROVIDER_UNAVAILABLE: 503,
 };
 
 const sendError = (res, error) => {
@@ -47,10 +50,111 @@ const serializeMessage = (message) => ({
 
 const createTutorController = ({
   ConversationModel = Conversation,
+  MessageModel = Message,
   materialAccessServiceInstance = materialAccessService,
   getTutorPersistenceServiceInstance = () =>
     getTutorRuntime().tutorPersistenceService,
 } = {}) => {
+  const getConversations = async (req, res) => {
+    try {
+      if (!req.userId) {
+        return res.status(401).json({
+          success: false,
+          message: "Authentication is required.",
+        });
+      }
+
+      const material = await materialAccessServiceInstance.getReadyMaterial({
+        materialId: req.params.id,
+        userId: req.userId,
+      });
+
+      const conversations = await ConversationModel.find({
+        userId: req.userId,
+        materialId: material._id,
+        status: "ACTIVE",
+      })
+        .select("_id materialId title status lastMessageAt createdAt updatedAt")
+        .sort({ updatedAt: -1 })
+        .lean();
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          conversations: conversations.map((conversation) => ({
+            id: conversation._id,
+            materialId: conversation.materialId,
+            title: conversation.title,
+            status: conversation.status,
+            lastMessageAt: conversation.lastMessageAt,
+            createdAt: conversation.createdAt,
+            updatedAt: conversation.updatedAt,
+          })),
+        },
+      });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  };
+
+  const getConversationMessages = async (req, res) => {
+    try {
+      if (!req.userId) {
+        return res.status(401).json({
+          success: false,
+          message: "Authentication is required.",
+        });
+      }
+
+      const { conversationId } = req.params;
+
+      if (!mongoose.isValidObjectId(conversationId)) {
+        return res.status(400).json({
+          success: false,
+          message: "A valid conversation ID is required.",
+        });
+      }
+
+      const material = await materialAccessServiceInstance.getReadyMaterial({
+        materialId: req.params.id,
+        userId: req.userId,
+      });
+
+      const conversation = await ConversationModel.findOne({
+        _id: conversationId,
+        userId: req.userId,
+        materialId: material._id,
+        status: "ACTIVE",
+      }).select("_id");
+
+      if (!conversation) {
+        return res.status(404).json({
+          success: false,
+          message: "Conversation not found.",
+        });
+      }
+
+      const messages = await MessageModel.find({
+        conversationId,
+        userId: req.userId,
+        status: "COMPLETED",
+      })
+        .select("_id role content sources status createdAt")
+        .sort({ createdAt: 1, _id: 1 })
+        .lean();
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          conversationId,
+          messages: messages.map(serializeMessage),
+        },
+      });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  };
+
   const createConversation = async (req, res) => {
     try {
       if (!req.userId) {
@@ -151,6 +255,8 @@ const createTutorController = ({
   };
 
   return {
+    getConversations,
+    getConversationMessages,
     createConversation,
     askQuestion,
   };

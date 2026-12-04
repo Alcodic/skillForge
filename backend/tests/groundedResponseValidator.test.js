@@ -29,7 +29,8 @@ test("accepts a valid citation and returns its trusted source", () => {
   });
 
   assert.equal(result.grounded, true);
-  assert.equal(result.answer, "React uses components. [[chunk:chunk-1]]");
+  assert.equal(result.answer, "React uses components.");
+  assert.doesNotMatch(result.answer, /\[\[chunk:/);
   assert.deepEqual(result.sources, [source]);
 });
 
@@ -204,4 +205,68 @@ test("rejects a malformed trusted source", () => {
       code: "INVALID_SOURCE_METADATA",
     },
   );
+});
+
+test("removes internal citation markers while retaining trusted sources", () => {
+  const source = createSource("chunk-1");
+
+  const result = validator({
+    answer: "React uses components. [[chunk:chunk-1]]",
+    sources: [source],
+  });
+
+  assert.equal(result.answer, "React uses components.");
+  assert.deepEqual(result.sources, [source]);
+  assert.equal(result.grounded, true);
+  assert.doesNotMatch(result.answer, /\[\[chunk:/);
+});
+
+test("removes multiple citation markers without damaging answer text", () => {
+  const first = createSource("chunk-1");
+  const second = createSource("chunk-2");
+
+  const result = validator({
+    answer: "First fact [[chunk:chunk-1]]. Second fact [[chunk:chunk-2]].",
+    sources: [first, second],
+  });
+
+  assert.equal(result.answer, "First fact. Second fact.");
+  assert.deepEqual(result.sources, [first, second]);
+});
+
+test("removes repeated citation markers but retains each source once", () => {
+  const source = createSource("chunk-1");
+
+  const result = validator({
+    answer: "First fact [[chunk:chunk-1]]. Another fact [[chunk:chunk-1]].",
+    sources: [source],
+  });
+
+  assert.equal(result.answer, "First fact. Another fact.");
+  assert.deepEqual(result.sources, [source]);
+});
+
+test("rejects an answer containing only citation markers", () => {
+  assert.throws(
+    () =>
+      validator({
+        answer: "[[chunk:chunk-1]]",
+        sources: [createSource("chunk-1")],
+      }),
+    {
+      name: "GroundedResponseValidationError",
+      code: "INVALID_ANSWER",
+    },
+  );
+});
+
+test("does not remove ordinary text that resembles an unrelated identifier", () => {
+  const source = createSource("chunk-1");
+
+  const result = validator({
+    answer: "The internal reference is document-123. [[chunk:chunk-1]]",
+    sources: [source],
+  });
+
+  assert.equal(result.answer, "The internal reference is document-123.");
 });

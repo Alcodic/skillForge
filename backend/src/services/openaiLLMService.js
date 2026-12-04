@@ -117,6 +117,16 @@ export const createOpenAILLMService = ({
           ],
         });
       } catch (error) {
+        console.error("[OpenAI diagnostic]", {
+          errorName: error?.name,
+          errorMessage: error?.message,
+          errorCode: error?.code,
+          errorStatus: error?.status,
+          causeName: error?.cause?.name,
+          causeMessage: error?.cause?.message,
+          causeCode: error?.cause?.code,
+        });
+
         const classification = classifyProviderError(error);
 
         throw new LLMServiceError(classification);

@@ -291,6 +291,113 @@ test("retrieval preserves Qdrant ranking when MongoDB returns documents in a dif
   );
 });
 
+test("retrieval excludes candidates below the minimum similarity score", async () => {
+  const candidates = [
+    createCandidate("point-1", 0.65),
+    createCandidate("point-2", 0.36),
+    createCandidate("point-3", 0.42),
+    createCandidate("point-4", 0.2),
+  ];
+
+  const { retrieveChunks } = createRetrieveChunks({
+    candidates,
+    documents: createMatchingDocuments([candidates[0], candidates[2]]),
+  });
+
+  const result = await retrieveChunks({
+    queryVector,
+    userId,
+    materialId,
+  });
+
+  assert.deepEqual(
+    result.map((chunk) => chunk.score),
+    [0.65, 0.42],
+  );
+});
+
+test("retrieval includes candidates exactly at the minimum similarity score", async () => {
+  const candidates = [
+    createCandidate("point-1", 0.37),
+    createCandidate("point-2", 0.36),
+  ];
+
+  const { retrieveChunks } = createRetrieveChunks({
+    candidates,
+    documents: createMatchingDocuments([candidates[0]]),
+  });
+
+  const result = await retrieveChunks({
+    queryVector,
+    userId,
+    materialId,
+  });
+
+  assert.equal(result.length, 1);
+  assert.equal(result[0].score, 0.37);
+});
+
+test("retrieval returns empty without querying MongoDB when no candidate meets the threshold", async () => {
+  const candidates = [
+    createCandidate("point-1", 0.32),
+    createCandidate("point-2", 0.21),
+    createCandidate("point-3", 0.15),
+  ];
+
+  const { retrieveChunks, getReceivedQuery } = createRetrieveChunks({
+    candidates,
+  });
+
+  const result = await retrieveChunks({
+    queryVector,
+    userId,
+    materialId,
+  });
+
+  assert.deepEqual(result, []);
+  assert.equal(getReceivedQuery(), undefined);
+});
+
+test("retrieval supports an explicitly configured minimum similarity score", async () => {
+  const candidates = [
+    createCandidate("point-1", 0.55),
+    createCandidate("point-2", 0.45),
+  ];
+
+  const documentChunkMock = createDocumentChunkMock(
+    createMatchingDocuments([candidates[0]]),
+  );
+
+  const retrieveChunks = createRetrievalService({
+    qdrantService: createQdrantServiceMock(async () => candidates),
+    DocumentChunk: documentChunkMock.DocumentChunk,
+    vectorSize: 3,
+    minimumScore: 0.5,
+  });
+
+  const result = await retrieveChunks({
+    queryVector,
+    userId,
+    materialId,
+  });
+
+  assert.equal(result.length, 1);
+  assert.equal(result[0].score, 0.55);
+});
+
+test("retrieval rejects a non-finite minimum similarity score", () => {
+  assert.throws(
+    () =>
+      createRetrievalService({
+        qdrantService: createQdrantServiceMock(),
+        DocumentChunk: createDocumentChunkMock().DocumentChunk,
+        vectorSize: 3,
+        minimumScore: NaN,
+      }),
+    /minimumScore must be a finite number/,
+  );
+});
+
 test("retrieval returns trusted MongoDB chunk content and metadata", async () => {
   const candidate = {
     ...createCandidate("point-1", 0.95),

@@ -76,11 +76,18 @@ export const createTutorPersistenceService = ({
     return conversation;
   };
 
-  // Mark the learner message completed and verify the persisted state.
-  const completeUserMessage = async (userMessageId) => {
+  // Mark the learner message completed and verify its ownership-scoped persisted state.
+  const completeUserMessage = async ({
+    userMessageId,
+    userId,
+    conversationId,
+  }) => {
     await Message.updateOne(
       {
         _id: userMessageId,
+        userId,
+        conversationId,
+        role: "user",
         status: { $in: ["PENDING", "FAILED"] },
       },
       {
@@ -89,9 +96,15 @@ export const createTutorPersistenceService = ({
       },
     );
 
-    const refreshedUserMessage = await Message.findById(userMessageId);
+    const refreshedUserMessage = await Message.findOne({
+      _id: userMessageId,
+      userId,
+      conversationId,
+      role: "user",
+      status: "COMPLETED",
+    });
 
-    if (!refreshedUserMessage || refreshedUserMessage.status !== "COMPLETED") {
+    if (!refreshedUserMessage) {
       throw new TutorPersistenceError(
         "PERSISTENCE_INCONSISTENCY",
         "The completed response could not be safely recovered.",
@@ -129,7 +142,11 @@ export const createTutorPersistenceService = ({
       });
 
       if (assistantMessage) {
-        const refreshedUserMessage = await completeUserMessage(userMessage._id);
+        const refreshedUserMessage = await completeUserMessage({
+          userMessageId: userMessage._id,
+          userId: userMessage.userId,
+          conversationId: userMessage.conversationId,
+        });
 
         return buildReplayResult(refreshedUserMessage, assistantMessage);
       }
@@ -201,7 +218,11 @@ export const createTutorPersistenceService = ({
       });
 
       if (existingAssistant) {
-        const refreshedUserMessage = await completeUserMessage(userMessage._id);
+        const refreshedUserMessage = await completeUserMessage({
+          userMessageId: userMessage._id,
+          userId: userMessage.userId,
+          conversationId: userMessage.conversationId,
+        });
 
         return buildReplayResult(refreshedUserMessage, existingAssistant);
       }
@@ -212,6 +233,9 @@ export const createTutorPersistenceService = ({
         userMessage = await Message.findOneAndUpdate(
           {
             _id: userMessage._id,
+            userId,
+            conversationId,
+            role: "user",
             status: "FAILED",
           },
           {
@@ -334,7 +358,11 @@ export const createTutorPersistenceService = ({
         }
       }
 
-      const completedUserMessage = await completeUserMessage(userMessage._id);
+      const completedUserMessage = await completeUserMessage({
+        userMessageId: userMessage._id,
+        userId: userMessage.userId,
+        conversationId: userMessage.conversationId,
+      });
 
       await Conversation.updateOne(
         { _id: conversationId, userId, materialId },
@@ -355,9 +383,20 @@ export const createTutorPersistenceService = ({
     } catch (error) {
       const safeCode = toSafeErrorCode(error);
 
+      console.error("[Tutor] Request failed", {
+        errorName: error?.name ?? "UnknownError",
+        errorCode: safeCode,
+        providerStatus: error?.status ?? null,
+        retryable: error?.retryable ?? false,
+      });
+
       await Message.updateOne(
         {
           _id: userMessage._id,
+          userId,
+          conversationId,
+          role: "user",
+
           status: "PENDING",
         },
         {

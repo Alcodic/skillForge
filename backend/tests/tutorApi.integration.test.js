@@ -8,6 +8,7 @@ import { createMaterialRouter } from "../src/routes/materials/materialRoutes.js"
 const SECRET = "skillforge-tutor-integration-test-secret";
 const USER_ID = "507f1f77bcf86cd799439011";
 const MATERIAL_ID = "507f1f77bcf86cd799439012";
+const CONVERSATION_ID = "507f1f77bcf86cd799439013";
 
 let server;
 let baseUrl;
@@ -15,6 +16,8 @@ let baseUrl;
 const controllerCalls = {
   createConversation: [],
   askQuestion: [],
+  getConversations: [],
+  getConversationMessages: [],
 };
 
 const tutorControllerInstance = {
@@ -50,6 +53,35 @@ const tutorControllerInstance = {
       },
     });
   },
+
+  getConversations: async (req, res) => {
+    controllerCalls.getConversations.push({
+      userId: req.userId,
+      materialId: req.params.id,
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        conversations: [],
+      },
+    });
+  },
+
+  getConversationMessages: async (req, res) => {
+    controllerCalls.getConversationMessages.push({
+      userId: req.userId,
+      materialId: req.params.id,
+      conversationId: req.params.conversationId,
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        messages: [],
+      },
+    });
+  },
 };
 
 const createToken = (userId = USER_ID) =>
@@ -60,8 +92,9 @@ const authHeaders = () => ({
 });
 
 const resetControllerCalls = () => {
-  controllerCalls.createConversation.length = 0;
-  controllerCalls.askQuestion.length = 0;
+  for (const calls of Object.values(controllerCalls)) {
+    calls.length = 0;
+  }
 };
 
 before(async () => {
@@ -147,7 +180,7 @@ test("rejects question submission without authentication", async () => {
         "Idempotency-Key": "request-001",
       },
       body: JSON.stringify({
-        conversationId: "507f1f77bcf86cd799439013",
+        conversationId: CONVERSATION_ID,
         question: "Explain closures.",
       }),
     },
@@ -169,7 +202,7 @@ test("rejects question submission without an idempotency key", async () => {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        conversationId: "507f1f77bcf86cd799439013",
+        conversationId: CONVERSATION_ID,
         question: "Explain closures.",
       }),
     },
@@ -195,7 +228,7 @@ test("rejects an idempotency key longer than 128 characters", async () => {
         "Idempotency-Key": "x".repeat(129),
       },
       body: JSON.stringify({
-        conversationId: "507f1f77bcf86cd799439013",
+        conversationId: CONVERSATION_ID,
         question: "Explain closures.",
       }),
     },
@@ -218,7 +251,7 @@ test("passes authenticated identity and idempotency key to the ask controller", 
         "Idempotency-Key": "request-002",
       },
       body: JSON.stringify({
-        conversationId: "507f1f77bcf86cd799439013",
+        conversationId: CONVERSATION_ID,
         question: "Explain closures.",
       }),
     },
@@ -239,7 +272,7 @@ test("passes authenticated identity and idempotency key to the ask controller", 
     materialId: MATERIAL_ID,
     idempotencyKey: "request-002",
     body: {
-      conversationId: "507f1f77bcf86cd799439013",
+      conversationId: CONVERSATION_ID,
       question: "Explain closures.",
     },
   });
@@ -266,4 +299,77 @@ test("keeps the existing material detail route registered and protected", async 
   const response = await fetch(`${baseUrl}/api/materials/${MATERIAL_ID}`);
 
   assert.equal(response.status, 401);
+});
+
+// GET conversations
+
+test("rejects conversation history retrieval without authentication", async () => {
+  resetControllerCalls();
+
+  const response = await fetch(
+    `${baseUrl}/api/materials/${MATERIAL_ID}/tutor/conversations`,
+  );
+
+  assert.equal(response.status, 401);
+  assert.equal(controllerCalls.getConversations.length, 0);
+});
+
+test("retrieves conversations through the authenticated HTTP route", async () => {
+  resetControllerCalls();
+
+  const response = await fetch(
+    `${baseUrl}/api/materials/${MATERIAL_ID}/tutor/conversations`,
+    {
+      headers: authHeaders(),
+    },
+  );
+
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.success, true);
+  assert.deepEqual(body.data.conversations, []);
+
+  assert.equal(controllerCalls.getConversations.length, 1);
+  assert.deepEqual(controllerCalls.getConversations[0], {
+    userId: USER_ID,
+    materialId: MATERIAL_ID,
+  });
+});
+
+// GET conversation messages
+
+test("rejects conversation message retrieval without authentication", async () => {
+  resetControllerCalls();
+
+  const response = await fetch(
+    `${baseUrl}/api/materials/${MATERIAL_ID}/tutor/conversations/${CONVERSATION_ID}/messages`,
+  );
+
+  assert.equal(response.status, 401);
+  assert.equal(controllerCalls.getConversationMessages.length, 0);
+});
+
+test("retrieves conversation messages through the authenticated HTTP route", async () => {
+  resetControllerCalls();
+
+  const response = await fetch(
+    `${baseUrl}/api/materials/${MATERIAL_ID}/tutor/conversations/${CONVERSATION_ID}/messages`,
+    {
+      headers: authHeaders(),
+    },
+  );
+
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.success, true);
+  assert.deepEqual(body.data.messages, []);
+
+  assert.equal(controllerCalls.getConversationMessages.length, 1);
+  assert.deepEqual(controllerCalls.getConversationMessages[0], {
+    userId: USER_ID,
+    materialId: MATERIAL_ID,
+    conversationId: CONVERSATION_ID,
+  });
 });

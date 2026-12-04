@@ -1,3 +1,5 @@
+import { INSUFFICIENT_EVIDENCE_MESSAGE } from "./groundedResponseValidator.js";
+
 const validateDependencies = (dependencies = {}) => {
   const {
     materialAccessService,
@@ -161,6 +163,21 @@ export const createAIOrchestrator = (dependencies) => {
 
     validatePromptContext(promptContext);
 
+    // No trusted source means there is no evidence to ground an answer.
+    // Return the standard abstention response without calling the LLM.
+    if (promptContext.sources.length === 0) {
+      return {
+        answer: INSUFFICIENT_EVIDENCE_MESSAGE,
+        sources: [],
+        grounded: false,
+        retrieval: {
+          retrievedChunkCount: chunks.length,
+          contextChunkCount: 0,
+          contextCharacters: promptContext.contextCharacters,
+        },
+      };
+    }
+
     // 5. Generate the tutor response through the provider-independent
     //    LLM service interface.
     const llmResult = await llmService.generate({
@@ -169,6 +186,30 @@ export const createAIOrchestrator = (dependencies) => {
     });
 
     validateLLMResult(llmResult);
+
+    const citationPattern = /\[\[chunk:([^\]\s]+)\]\]/g;
+
+    const generatedCitationIds = [
+      ...new Set(
+        [...llmResult.text.matchAll(citationPattern)].map((match) => match[1]),
+      ),
+    ];
+
+    const trustedSourceIds = promptContext.sources.map(
+      (source) => source.chunkId,
+    );
+
+    const unknownCitationIds = generatedCitationIds.filter(
+      (chunkId) => !trustedSourceIds.includes(chunkId),
+    );
+
+    if (unknownCitationIds.length > 0) {
+      console.error("[Tutor] Citation mismatch detected", {
+        generatedCitationIds,
+        trustedSourceIds,
+        unknownCitationIds,
+      });
+    }
 
     const validatedResponse = groundedResponseValidator({
       answer: llmResult.text,
