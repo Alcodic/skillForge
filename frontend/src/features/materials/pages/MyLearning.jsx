@@ -1,3 +1,4 @@
+
 import {
   getMaterials,
   uploadMaterial,
@@ -17,7 +18,6 @@ function MyLearning() {
   const [file, setFile] = useState(null);
 
   const fileInputRef = useRef(null);
-  const retryOperationsRef = useRef(new Map());
 
   const queryClient = useQueryClient();
 
@@ -26,7 +26,7 @@ function MyLearning() {
     queryFn: getMaterials,
   });
 
-  // Process an uploaded material.
+  // Process an uploaded material or retry failed processing.
   const processMutation = useMutation({
     mutationFn: processMaterial,
 
@@ -39,10 +39,8 @@ function MyLearning() {
   const uploadMutation = useMutation({
     mutationFn: uploadMaterial,
 
-    onSuccess: (_data, variables) => {
+    onSuccess: (_data) => {
       queryClient.invalidateQueries({ queryKey: ["materials"] });
-
-      retryOperationsRef.current.delete(variables.idempotencyKey);
 
       setTitle("");
       setFile(null);
@@ -79,11 +77,6 @@ function MyLearning() {
     const idempotencyKey = crypto.randomUUID();
     const normalizedTitle = title.trim();
 
-    retryOperationsRef.current.set(idempotencyKey, {
-      title: normalizedTitle,
-      file,
-    });
-
     uploadMutation.mutate({
       title: normalizedTitle,
       file,
@@ -91,19 +84,9 @@ function MyLearning() {
     });
   };
 
+  // Retry processing using the existing stored material.
   const handleRetry = (material) => {
-    const operation = retryOperationsRef.current.get(material.idempotencyKey);
-
-    if (!operation) {
-      console.error("Original upload data is unavailable for retry.");
-      return;
-    }
-
-    uploadMutation.mutate({
-      title: operation.title,
-      file: operation.file,
-      idempotencyKey: material.idempotencyKey,
-    });
+    processMutation.mutate(material.id);
   };
 
   if (isLoading) {

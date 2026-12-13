@@ -480,6 +480,88 @@ test("Tutor HTTP API: real router, authentication, controller and MongoDB persis
     },
   );
 
+  //adding new test
+
+  await t.test(
+    "handles a classified provider connection failure through HTTP and MongoDB",
+    async () => {
+      const fixture = createFixture();
+      let server;
+
+      const providerError = new Error("Sensitive internal connection details");
+      providerError.code = "LLM_CONNECTION_ERROR";
+      providerError.retryable = true;
+
+      try {
+        const app = createApp({
+          aiOrchestrator: {
+            ask: async () => {
+              throw providerError;
+            },
+          },
+          materialAccessServiceInstance: createMaterialAccessService(),
+        });
+
+        const running = await startServer(app);
+        server = running.server;
+
+        const token = createToken(fixture.userId);
+        const conversationId = await createConversationThroughApi({
+          baseUrl: running.baseUrl,
+          materialId: fixture.materialId,
+          token,
+        });
+
+        const question = "Explain the material to me.";
+        const idempotencyKey = `provider-failure-${new mongoose.Types.ObjectId()}`;
+
+        const response = await postJson({
+          baseUrl: running.baseUrl,
+          path: `/${fixture.materialId}/tutor/ask`,
+          token,
+          body: { conversationId, question },
+          idempotencyKey,
+        });
+
+        const body = await response.json();
+
+        const failedMessage = await Message.findOne({
+          userId: fixture.userId,
+          conversationId,
+          role: "user",
+          idempotencyKey,
+        });
+
+        assert.ok(failedMessage);
+        assert.equal(failedMessage.content, question);
+        assert.equal(failedMessage.status, "FAILED");
+        assert.equal(failedMessage.errorCode, "LLM_CONNECTION_ERROR");
+
+        assert.equal(
+          await Message.countDocuments({
+            userId: fixture.userId,
+            conversationId,
+            role: "assistant",
+          }),
+          0,
+        );
+
+        assert.equal(response.status, 503);
+        assert.equal(body.success, false);
+        assert.equal(body.retryable, true);
+        assert.equal(
+          JSON.stringify(body).includes(
+            "Sensitive internal connection details",
+          ),
+          false,
+        );
+      } finally {
+        if (server) await stopServer(server);
+        await cleanupFixture(fixture);
+      }
+    },
+  );
+
   await t.test(
     "retrieves conversation history from MongoDB in chronological order and excludes incomplete messages",
     async () => {

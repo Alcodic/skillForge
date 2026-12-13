@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
   useInfiniteQuery,
   useMutation,
@@ -38,7 +38,7 @@ function TutorPanel({ materialId, disabled = false }) {
   const queryClient = useQueryClient();
 
   const [question, setQuestion] = useState("");
-  const [activeConversationId, setActiveConversationId] = useState(null);
+  const [selectedConversationId, setSelectedConversationId] = useState(null);
 
   // Keep the latest conversation ID available to asynchronous callbacks.
   const conversationIdRef = useRef(null);
@@ -56,6 +56,25 @@ function TutorPanel({ materialId, disabled = false }) {
     "conversations",
   ];
 
+  // Fetch existing conversations when the Tutor becomes available.
+  const conversationsQuery = useQuery({
+    queryKey: conversationsQueryKey,
+    queryFn: () => getTutorConversations(materialId),
+    enabled: Boolean(materialId && !disabled),
+  });
+
+  // Restore the most recently updated conversation directly from query data.
+  // The backend returns conversations ordered by updatedAt descending.
+  const conversations = conversationsQuery.data ?? [];
+
+  const restoredConversationId =
+    conversations.length > 0
+      ? conversations[0].id || conversations[0]._id
+      : null;
+
+  // An explicitly selected conversation takes precedence over restoration.
+  const activeConversationId = selectedConversationId || restoredConversationId;
+
   const messagesQueryKey = [
     "material",
     materialId,
@@ -64,31 +83,6 @@ function TutorPanel({ materialId, disabled = false }) {
     activeConversationId,
     "messages",
   ];
-
-  // Fetch existing conversations when the Tutor becomes available.
-  const conversationsQuery = useQuery({
-    queryKey: conversationsQueryKey,
-    queryFn: () => getTutorConversations(materialId),
-    enabled: Boolean(materialId && !disabled),
-  });
-
-  // Restore the most recently updated conversation.
-  // The backend returns conversations ordered by updatedAt descending.
-  useEffect(() => {
-    if (!conversationsQuery.isSuccess) {
-      return;
-    }
-
-    const conversations = conversationsQuery.data ?? [];
-
-    const restoredConversationId =
-      conversations.length > 0
-        ? conversations[0].id || conversations[0]._id
-        : null;
-
-    setActiveConversationId(restoredConversationId);
-    conversationIdRef.current = restoredConversationId;
-  }, [conversationsQuery.isSuccess, conversationsQuery.data]);
 
   // Fetch the selected conversation's persisted messages.
   const messagesQuery = useQuery({
@@ -102,7 +96,12 @@ function TutorPanel({ materialId, disabled = false }) {
 
   const tutorMutation = useMutation({
     mutationFn: async ({ submittedQuestion, idempotencyKey }) => {
-      let conversationId = conversationIdRef.current;
+      let conversationId = conversationIdRef.current || activeConversationId;
+
+      // Synchronize the ref when using an existing conversation.
+      if (conversationId) {
+        conversationIdRef.current = conversationId;
+      }
 
       // Create a conversation only when no previous conversation exists.
       if (!conversationId) {
@@ -111,7 +110,7 @@ function TutorPanel({ materialId, disabled = false }) {
         conversationId = conversationData.conversation.id;
 
         conversationIdRef.current = conversationId;
-        setActiveConversationId(conversationId);
+        setSelectedConversationId(conversationId);
       }
 
       return askTutorQuestion(materialId, {
@@ -127,7 +126,7 @@ function TutorPanel({ materialId, disabled = false }) {
       // Keep the returned conversation ID as the active conversation.
       if (conversationId) {
         conversationIdRef.current = conversationId;
-        setActiveConversationId(conversationId);
+        setSelectedConversationId(conversationId);
       }
 
       const targetConversationId = conversationId || conversationIdRef.current;

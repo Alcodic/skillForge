@@ -117,15 +117,18 @@ export const createOpenAILLMService = ({
           ],
         });
       } catch (error) {
-        console.error("[OpenAI diagnostic]", {
-          errorName: error?.name,
-          errorMessage: error?.message,
-          errorCode: error?.code,
-          errorStatus: error?.status,
-          causeName: error?.cause?.name,
-          causeMessage: error?.cause?.message,
-          causeCode: error?.cause?.code,
-        });
+        // Detailed provider diagnostics are development-only.
+        if (process.env.NODE_ENV !== "production") {
+          console.error("[OpenAI diagnostic]", {
+            errorName: error?.name,
+            errorMessage: error?.message,
+            errorCode: error?.code,
+            errorStatus: error?.status,
+            causeName: error?.cause?.name,
+            causeMessage: error?.cause?.message,
+            causeCode: error?.cause?.code,
+          });
+        }
 
         const classification = classifyProviderError(error);
 

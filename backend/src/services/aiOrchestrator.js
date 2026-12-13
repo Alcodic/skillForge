@@ -205,9 +205,9 @@ export const createAIOrchestrator = (dependencies) => {
 
     if (unknownCitationIds.length > 0) {
       console.error("[Tutor] Citation mismatch detected", {
-        generatedCitationIds,
-        trustedSourceIds,
-        unknownCitationIds,
+        generatedCitationCount: generatedCitationIds.length,
+        trustedSourceCount: trustedSourceIds.length,
+        unknownCitationCount: unknownCitationIds.length,
       });
     }
 

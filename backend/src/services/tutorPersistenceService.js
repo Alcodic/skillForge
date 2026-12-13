@@ -386,6 +386,8 @@ export const createTutorPersistenceService = ({
       console.error("[Tutor] Request failed", {
         errorName: error?.name ?? "UnknownError",
         errorCode: safeCode,
+        errorStack:
+          process.env.NODE_ENV !== "production" ? error?.stack : undefined,
         providerStatus: error?.status ?? null,
         retryable: error?.retryable ?? false,
       });

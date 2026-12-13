@@ -137,6 +137,51 @@ test("returns 404 when the material does not exist or is not owned by the user",
   });
 });
 
+test("denies another user access to an existing material", async () => {
+  const calls = [];
+
+  const learningMaterialModel = {
+    async findOne(filter) {
+      calls.push(filter);
+
+      // The material exists, but belongs to USER_ID.
+      // OTHER_USER_ID must not be able to retrieve it.
+      if (filter._id === MATERIAL_ID && filter.userId === USER_ID) {
+        return {
+          _id: MATERIAL_ID,
+          userId: USER_ID,
+          title: "JavaScript Fundamentals",
+          processingStatus: "READY",
+        };
+      }
+
+      return null;
+    },
+  };
+
+  const service = createMaterialAccessService({
+    learningMaterialModel,
+  });
+
+  await assert.rejects(
+    service.getReadyMaterial({
+      materialId: MATERIAL_ID,
+      userId: OTHER_USER_ID,
+    }),
+    {
+      message: "Material not found.",
+      statusCode: 404,
+    },
+  );
+
+  assert.deepEqual(calls, [
+    {
+      _id: MATERIAL_ID,
+      userId: OTHER_USER_ID,
+    },
+  ]);
+});
+
 test("rejects a material with PROCESSING status", async () => {
   const { service } = createDependencies({
     processingStatus: "PROCESSING",
