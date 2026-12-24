@@ -13,3 +13,5 @@ frontend/src/components/dev
 
 # Local development/test assets
 frontend/public/dev-assets/
+# Added by ggshield
+.cache_ggshield
