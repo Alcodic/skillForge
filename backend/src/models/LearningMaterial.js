@@ -33,6 +33,11 @@ const LearningMaterialSchema = mongoose.Schema(
       required: true,
     },
 
+    deletionClaimedAt: {
+      type: Date,
+      default: null,
+    },
+
     idempotencyKey: {
       type: String,
       trim: true,

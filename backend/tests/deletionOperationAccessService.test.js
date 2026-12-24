@@ -79,21 +79,25 @@ test("rejects an invalid operation ID without querying MongoDB", async () => {
   assert.equal(calls.length, 0);
 });
 
-test("rejects a missing or invalid user ID without querying MongoDB", async () => {
-  const { service, calls } = createDependencies();
+test("rejects missing or invalid user IDs without querying MongoDB", async () => {
+  const invalidUserIds = [undefined, null, "", "invalid-user-id"];
 
-  await assert.rejects(
-    service.getOwnedDeletionOperation({
-      operationId: OPERATION_ID,
-      userId: "invalid-user-id",
-    }),
-    {
-      message: "Unauthenticated.",
-      statusCode: 401,
-    },
-  );
+  for (const userId of invalidUserIds) {
+    const { service, calls } = createDependencies();
 
-  assert.equal(calls.length, 0);
+    await assert.rejects(
+      service.getOwnedDeletionOperation({
+        operationId: OPERATION_ID,
+        userId,
+      }),
+      {
+        message: "Unauthenticated.",
+        statusCode: 401,
+      },
+    );
+
+    assert.equal(calls.length, 0);
+  }
 });
 
 test("queries MongoDB using both operation ID and authenticated user ID", async () => {

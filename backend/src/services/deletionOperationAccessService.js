@@ -20,7 +20,7 @@ export const createDeletionOperationAccessService = ({
     }
 
     // 2. Validate authenticated user ID.
-    if (!mongoose.isValidObjectId(userId)) {
+    if (typeof userId !== "string" || !mongoose.isValidObjectId(userId)) {
       const error = new Error("Unauthenticated.");
       error.statusCode = 401;
       throw error;
