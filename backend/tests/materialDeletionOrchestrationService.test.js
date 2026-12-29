@@ -1,7 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { MongoServerError } from "mongodb";
 
 import { createMaterialDeletionOrchestrationService } from "../src/services/materialDeletionOrchestrationService.js";
+
+const isMaterialDeletionDuplicate = (error) => {
+  const keyPattern = error?.keyPattern;
+
+  return (
+    error?.code === 11000 &&
+    keyPattern?.materialId === 1 &&
+    keyPattern?.userId === 1 &&
+    Object.keys(keyPattern).length === 2
+  );
+};
 
 const createValidDependencies = () => ({
   learningMaterialModel: {
@@ -25,9 +37,11 @@ const createValidDependencies = () => ({
 
 const createTransactionalDependencies = ({
   authorizationError,
+  claimError,
   operationCreationError,
   operationLookupError,
   operationLookupResults,
+  operationCreationResult,
   claimMatchedCount = 1,
   existingOperation = null,
   operationLookupResult = existingOperation,
@@ -91,6 +105,10 @@ const createTransactionalDependencies = ({
         calls.claimFilter = filter;
         calls.claimUpdate = update;
 
+        if (claimError) {
+          throw claimError;
+        }
+
         return {
           matchedCount: claimMatchedCount,
           modifiedCount: claimMatchedCount,
@@ -122,7 +140,9 @@ const createTransactionalDependencies = ({
           throw operationCreationError;
         }
 
-        return [deletionOperation];
+        return operationCreationResult === undefined
+          ? [deletionOperation]
+          : operationCreationResult;
       },
     },
 
@@ -387,8 +407,18 @@ test("returns an existing deletion operation without starting another transactio
 });
 
 test("recovers an existing operation after a concurrent duplicate-key conflict", async () => {
-  const duplicateKeyError = Object.assign(new Error("Duplicate key error"), {
+  const duplicateKeyError = new MongoServerError({
+    ok: 0,
+    errmsg: "E11000 duplicate key error",
     code: 11000,
+    keyPattern: {
+      materialId: 1,
+      userId: 1,
+    },
+    keyValue: {
+      materialId: "507f1f77bcf86cd799439011",
+      userId: "507f191e810c19729de860ea",
+    },
   });
 
   const existingOperation = {
@@ -428,8 +458,18 @@ test("recovers an existing operation after a concurrent duplicate-key conflict",
 });
 
 test("propagates duplicate-key error when no existing operation is found", async () => {
-  const duplicateKeyError = Object.assign(new Error("Duplicate key error"), {
+  const duplicateKeyError = new MongoServerError({
+    ok: 0,
+    errmsg: "E11000 duplicate key error",
     code: 11000,
+    keyPattern: {
+      materialId: 1,
+      userId: 1,
+    },
+    keyValue: {
+      materialId: "507f1f77bcf86cd799439011",
+      userId: "507f191e810c19729de860ea",
+    },
   });
 
   const { dependencies, session, calls } = createTransactionalDependencies({
@@ -451,9 +491,60 @@ test("propagates duplicate-key error when no existing operation is found", async
   assert.equal(session.ended, true);
 });
 
-test("propagates recovery lookup failure after a duplicate-key conflict", async () => {
-  const duplicateKeyError = Object.assign(new Error("Duplicate key error"), {
+test("does not recover from an unrelated operationId duplicate-key conflict", async () => {
+  const duplicateKeyError = new MongoServerError({
+    ok: 0,
+    errmsg: "E11000 duplicate key error",
     code: 11000,
+    keyPattern: {
+      operationId: 1,
+    },
+    keyValue: {
+      operationId: "550e8400-e29b-41d4-a716-446655440000",
+    },
+  });
+
+  const existingOperation = {
+    operationId: "existing-operation",
+    materialId: "507f1f77bcf86cd799439011",
+    userId: "507f191e810c19729de860ea",
+    status: "IN_PROGRESS",
+  };
+
+  const { dependencies, session, calls } = createTransactionalDependencies({
+    operationCreationError: duplicateKeyError,
+    operationLookupResults: [null, existingOperation],
+  });
+
+  const service = createMaterialDeletionOrchestrationService(dependencies);
+
+  await assert.rejects(
+    service.requestMaterialDeletion({
+      materialId: "507f1f77bcf86cd799439011",
+      userId: "507f191e810c19729de860ea",
+    }),
+    (error) => error === duplicateKeyError,
+  );
+
+  assert.equal(calls.operationLookup, 1);
+  assert.equal(session.transactionAborted, true);
+  assert.equal(session.transactionCommitted, false);
+  assert.equal(session.ended, true);
+});
+
+test("propagates recovery lookup failure after a duplicate-key conflict", async () => {
+  const duplicateKeyError = new MongoServerError({
+    ok: 0,
+    errmsg: "E11000 duplicate key error",
+    code: 11000,
+    keyPattern: {
+      materialId: 1,
+      userId: 1,
+    },
+    keyValue: {
+      materialId: "507f1f77bcf86cd799439011",
+      userId: "507f191e810c19729de860ea",
+    },
   });
 
   const lookupError = new Error("Recovery lookup failed");
@@ -499,7 +590,42 @@ test("aborts transaction when deletion operation creation fails", async () => {
   assert.equal(session.transactionCommitted, false);
   assert.equal(session.transactionAborted, true);
 
+  assert.equal(calls.operationCreation, 1);
+  assert.equal(calls.operationCreationSession, session);
+
   assert.equal(calls.materialClaim, 0);
+  assert.equal(session.ended, true);
+});
+
+test("aborts transaction when deletion operation creation returns no document", async () => {
+  const { dependencies, session, calls } = createTransactionalDependencies({
+    operationCreationResult: [],
+  });
+
+  const service = createMaterialDeletionOrchestrationService(dependencies);
+
+  await assert.rejects(
+    service.requestMaterialDeletion({
+      materialId: "507f1f77bcf86cd799439011",
+      userId: "507f191e810c19729de860ea",
+    }),
+    {
+      message: "Deletion operation could not be created.",
+    },
+  );
+
+  // Operation creation was attempted.
+  assert.equal(calls.operationCreation, 1);
+
+  // Material claim must never execute.
+  assert.equal(calls.materialClaim, 0);
+
+  // Transaction must abort.
+  assert.equal(session.transactionStarted, true);
+  assert.equal(session.transactionCommitted, false);
+  assert.equal(session.transactionAborted, true);
+
+  // Session must always be cleaned up.
   assert.equal(session.ended, true);
 });
 
@@ -552,6 +678,37 @@ test("does not start a transaction when material authorization fails", async () 
   assert.equal(session.ended, false);
 });
 
+test("propagates authorization database failure without starting a transaction", async () => {
+  const databaseError = new Error(
+    "Material authorization database query failed",
+  );
+
+  const { dependencies, session, calls } = createTransactionalDependencies({
+    authorizationError: databaseError,
+  });
+
+  const service = createMaterialDeletionOrchestrationService(dependencies);
+
+  await assert.rejects(
+    service.requestMaterialDeletion({
+      materialId: "507f1f77bcf86cd799439011",
+      userId: "507f191e810c19729de860ea",
+    }),
+    (error) => error === databaseError,
+  );
+
+  // Authorization was attempted exactly once.
+  assert.equal(calls.authorization, 1);
+
+  // No deletion operation or material claim should occur.
+  assert.equal(calls.operationCreation, 0);
+  assert.equal(calls.materialClaim, 0);
+
+  // No transaction or session cleanup should occur.
+  assert.equal(session.transactionStarted, false);
+  assert.equal(session.ended, false);
+});
+
 test("ends the session when the transaction fails", async () => {
   const transactionError = new Error("Transaction failed");
 
@@ -572,6 +729,95 @@ test("ends the session when the transaction fails", async () => {
     transactionError,
   );
 
+  assert.equal(session.ended, true);
+});
+
+test("rejects when the deletion transaction returns no result", async () => {
+  const { dependencies, session, calls } = createTransactionalDependencies();
+
+  session.withTransaction = async () => {
+    session.transactionStarted = true;
+    return undefined;
+  };
+
+  const service = createMaterialDeletionOrchestrationService(dependencies);
+
+  await assert.rejects(
+    service.requestMaterialDeletion({
+      materialId: "507f1f77bcf86cd799439011",
+      userId: "507f191e810c19729de860ea",
+    }),
+    {
+      message: "Material deletion transaction was not completed.",
+    },
+  );
+
+  assert.equal(session.transactionStarted, true);
+  assert.equal(session.ended, true);
+
+  // The transaction callback never executed.
+  assert.equal(calls.operationCreation, 0);
+  assert.equal(calls.materialClaim, 0);
+});
+
+test("preserves the transaction error when session cleanup also fails", async () => {
+  const transactionError = new Error("Transaction failed");
+  const cleanupError = new Error("Session cleanup failed");
+
+  const { dependencies, session } = createTransactionalDependencies();
+
+  let cleanupAttempted = false;
+
+  session.withTransaction = async () => {
+    session.transactionStarted = true;
+    throw transactionError;
+  };
+
+  session.endSession = async () => {
+    cleanupAttempted = true;
+    session.ended = true;
+    throw cleanupError;
+  };
+
+  const service = createMaterialDeletionOrchestrationService(dependencies);
+
+  await assert.rejects(
+    service.requestMaterialDeletion({
+      materialId: "507f1f77bcf86cd799439011",
+      userId: "507f191e810c19729de860ea",
+    }),
+    (error) => error === transactionError,
+  );
+
+  assert.equal(cleanupAttempted, true);
+  assert.equal(session.transactionStarted, true);
+  assert.equal(session.transactionCommitted, false);
+  assert.equal(session.ended, true);
+});
+
+test("propagates session cleanup error when transaction succeeds", async () => {
+  const cleanupError = new Error("Session cleanup failed");
+
+  const { dependencies, session } = createTransactionalDependencies();
+
+  session.endSession = async () => {
+    session.ended = true;
+    throw cleanupError;
+  };
+
+  const service = createMaterialDeletionOrchestrationService(dependencies);
+
+  await assert.rejects(
+    service.requestMaterialDeletion({
+      materialId: "507f1f77bcf86cd799439011",
+      userId: "507f191e810c19729de860ea",
+    }),
+    (error) => error === cleanupError,
+  );
+
+  assert.equal(session.transactionStarted, true);
+  assert.equal(session.transactionCommitted, true);
+  assert.equal(session.transactionAborted, false);
   assert.equal(session.ended, true);
 });
 
@@ -1074,4 +1320,78 @@ test("accepts retry without modifying task progress or worker lease", async () =
 
   assert.equal(result, operation);
   assert.deepEqual(operation, originalOperation);
+});
+
+test("aborts transaction when material claim database operation fails", async () => {
+  const claimError = new Error("Material claim database operation failed");
+
+  const { dependencies, session, calls } = createTransactionalDependencies({
+    claimError,
+  });
+
+  const service = createMaterialDeletionOrchestrationService(dependencies);
+
+  await assert.rejects(
+    service.requestMaterialDeletion({
+      materialId: "507f1f77bcf86cd799439011",
+      userId: "507f191e810c19729de860ea",
+    }),
+    claimError,
+  );
+
+  // Operation creation was attempted before the material claim.
+  assert.equal(calls.operationCreation, 1);
+
+  // Material claim was attempted and failed.
+  assert.equal(calls.materialClaim, 1);
+
+  // Both operations received the same transaction session.
+  assert.equal(calls.operationCreationSession, session);
+  assert.equal(calls.materialClaimSession, session);
+
+  // The transaction must abort, not commit.
+  assert.equal(session.transactionStarted, true);
+  assert.equal(session.transactionCommitted, false);
+  assert.equal(session.transactionAborted, true);
+
+  // The MongoDB session must always be cleaned up.
+  assert.equal(session.ended, true);
+});
+
+test("propagates initial deletion operation lookup failure without starting a transaction", async () => {
+  const lookupError = new Error("Initial operation lookup failed");
+
+  const { dependencies, session, calls } = createTransactionalDependencies();
+
+  dependencies.deletionOperationModel.findOne = async (filter) => {
+    calls.operationLookup += 1;
+    calls.operationLookupFilter = filter;
+    throw lookupError;
+  };
+
+  const service = createMaterialDeletionOrchestrationService(dependencies);
+
+  await assert.rejects(
+    service.requestMaterialDeletion({
+      materialId: "507f1f77bcf86cd799439011",
+      userId: "507f191e810c19729de860ea",
+    }),
+    (error) => error === lookupError,
+  );
+
+  // Initial lookup was attempted exactly once.
+  assert.equal(calls.operationLookup, 1);
+
+  assert.deepEqual(calls.operationLookupFilter, {
+    materialId: "507f1f77bcf86cd799439011",
+    userId: "507f191e810c19729de860ea",
+  });
+
+  // Authorization and transaction must not proceed.
+  assert.equal(calls.authorization, 0);
+  assert.equal(calls.operationCreation, 0);
+  assert.equal(calls.materialClaim, 0);
+
+  assert.equal(session.transactionStarted, false);
+  assert.equal(session.ended, false);
 });
