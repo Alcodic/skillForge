@@ -7,6 +7,17 @@ import { createMaterialDeletionAuthorizationService } from "./materialDeletionAu
 
 import { createDeletionOperationAccessService } from "./deletionOperationAccessService.js";
 
+const isMaterialDeletionDuplicate = (error) => {
+  const keyPattern = error?.keyPattern;
+
+  return (
+    error?.code === 11000 &&
+    keyPattern?.materialId === 1 &&
+    keyPattern?.userId === 1 &&
+    Object.keys(keyPattern).length === 2
+  );
+};
+
 const validateDependency = (
   dependency,
   name,
@@ -115,6 +126,8 @@ export const createMaterialDeletionOrchestrationService = ({
     // 5. Start a MongoDB session.
     const session = await mongooseInstance.startSession();
 
+    let preserveOriginalError = false;
+
     try {
       validateDependency(session, "mongooseSession", [
         "withTransaction",
@@ -133,6 +146,10 @@ export const createMaterialDeletionOrchestrationService = ({
           ],
           { session },
         );
+
+        if (!createdOperation) {
+          throw new Error("Deletion operation could not be created.");
+        }
 
         // Atomically claim the material.
         const claimResult = await learningMaterialModel.updateOne(
@@ -165,24 +182,39 @@ export const createMaterialDeletionOrchestrationService = ({
 
       return transactionResult;
     } catch (error) {
-      // Recover from a concurrent duplicate deletion request.
-      if (error.code !== 11000) {
+      preserveOriginalError = true;
+
+      if (!isMaterialDeletionDuplicate(error)) {
         throw error;
       }
 
-      const existingOperation = await deletionOperationModel.findOne({
-        materialId,
-        userId,
-      });
+      let existingOperation;
+
+      try {
+        existingOperation = await deletionOperationModel.findOne({
+          materialId,
+          userId,
+        });
+      } catch (recoveryError) {
+        throw recoveryError;
+      }
 
       if (existingOperation) {
+        // The duplicate-key conflict was successfully recovered.
+        // A subsequent session cleanup failure must not be hidden.
+        preserveOriginalError = false;
         return existingOperation;
       }
 
-      // No matching operation was found. Preserve the original error.
       throw error;
     } finally {
-      await session.endSession();
+      try {
+        await session.endSession();
+      } catch (cleanupError) {
+        if (!preserveOriginalError) {
+          throw cleanupError;
+        }
+      }
     }
   };
 
